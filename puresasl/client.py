@@ -135,9 +135,12 @@ class SASLClient:
                 mech_class = mech_mod.mechanisms[mechanism]
             except KeyError:
                 gssapi = mech_mod.GSSAPIMechanism.name
-                if mechanism == gssapi and not mech_mod.have_kerberos:
+                if mechanism == gssapi and not (
+                    getattr(mech_mod, 'have_gssapi', False)
+                    or getattr(mech_mod, 'have_kerberos', False)
+                ):
                     raise SASLError(
-                        'kerberos module not installed, {0} unavailable'.format(gssapi)
+                        'pyspnego module not installed, {0} unavailable'.format(gssapi)
                     )
                 else:
                     raise SASLError('Unknown mechanism {0}'.format(mechanism))

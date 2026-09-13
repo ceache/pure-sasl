@@ -1,29 +1,18 @@
-import base64
 import hashlib
 import hmac
-import platform
 import random
 import struct
 
 from puresasl import QOP, SASLError, SASLProtocolException
 
 try:
-    import kerberos
+    import spnego
 
-    have_kerberos = True
+    have_gssapi = True
 except ImportError:
-    have_kerberos = False
+    have_gssapi = False
 
-if platform.system() == 'Windows':
-    try:
-        import winkerberos as kerberos
-
-        # Fix for different capitalisation in winkerberos (<0.8) method name
-        if not hasattr(kerberos, "authGSSClientUserName"):
-            kerberos.authGSSClientUserName = kerberos.authGSSClientUsername
-        have_kerberos = True
-    except ImportError:
-        have_kerberos = False
+have_kerberos = have_gssapi
 
 
 def to_bytes(s):
@@ -461,7 +450,7 @@ class GSSAPIMechanism(Mechanism):
     active_safe = True
 
     def __init__(self, sasl, principal=None, **props):
-        Mechanism.__init__(self, sasl)
+        super().__init__(sasl)
         self.user = None
         self._have_negotiated_details = False
         self.host = self.sasl.host
@@ -469,46 +458,35 @@ class GSSAPIMechanism(Mechanism):
         self.principal = principal
         self._fetch_properties('host', 'service')
 
-        krb_service = '@'.join((self.service, self.host))
-        try:
-            _, self.context = kerberos.authGSSClientInit(
-                service=krb_service, principal=self.principal
-            )
-        except TypeError:
-            if self.principal is not None:
-                raise Exception("Error: kerberos library does not support principal.")
-            _, self.context = kerberos.authGSSClientInit(service=krb_service)
+        self.client = spnego.client(
+            username=self.principal,
+            hostname=self.host,
+            service=self.service,
+            protocol='kerberos',
+        )
 
     def process(self, challenge=None):
         if not self._have_negotiated_details:
-            kerberos.authGSSClientStep(self.context, '')
-            _negotiated_details = kerberos.authGSSClientResponse(self.context)
+            token = self.client.step()
             self._have_negotiated_details = True
-            return base64.b64decode(_negotiated_details)
+            return token or b''
 
-        challenge = base64.b64encode(challenge).decode(
-            'ascii'
-        )  # kerberos methods expect strings, not bytes
         if self.user is None:
-            ret = kerberos.authGSSClientStep(self.context, challenge)
-            if ret == kerberos.AUTH_GSS_COMPLETE:
-                self.user = kerberos.authGSSClientUserName(self.context)
+            token = self.client.step(challenge)
+            if self.client.complete:
+                self.user = (
+                    self.client.client_principal
+                    or self.principal
+                    or getattr(self.sasl, 'username', None)
+                    or ''
+                )
                 return b''
-            else:
-                response = kerberos.authGSSClientResponse(self.context)
-                if response:
-                    response = base64.b64decode(response)
-                else:
-                    response = b''
-            return response
+            return token or b''
 
-        kerberos.authGSSClientUnwrap(self.context, challenge)
-        data = kerberos.authGSSClientResponse(self.context)
-        plaintext_data = base64.b64decode(data)
+        unwrap_res = self.client.unwrap(challenge)
+        plaintext_data = unwrap_res.data
         if len(plaintext_data) != 4:
-            raise SASLProtocolException(
-                "Bad response from server"
-            )  # todo: better message
+            raise SASLProtocolException("Bad response from server")
 
         (word,) = struct.unpack('!I', plaintext_data)
         qop_bits = word >> 24
@@ -527,7 +505,7 @@ class GSSAPIMechanism(Mechanism):
         """
         auth_id = self.sasl.authorization_id or self.user
         auth_len = len(auth_id)
-        fmt = '!I' + str(auth_len) + 's'
+        fmt = f'!I{auth_len}s'
         word = QOP.flag_from_name(self.qop) << 24 | self.max_buffer
         out = struct.pack(
             fmt,
@@ -535,42 +513,32 @@ class GSSAPIMechanism(Mechanism):
             _b(auth_id),
         )
 
-        encoded = base64.b64encode(out).decode('ascii')
-
-        kerberos.authGSSClientWrap(self.context, encoded)
-        response = kerberos.authGSSClientResponse(self.context)
+        wrap_res = self.client.wrap(out, encrypt=False)
         self.complete = True
-        return base64.b64decode(response)
+        return wrap_res.data
 
     def wrap(self, outgoing):
         if self.qop != QOP.AUTH:
-            outgoing = base64.b64encode(outgoing)
-            if self.qop == QOP.AUTH_CONF:
-                protect = 1
-            else:
-                protect = 0
-            kerberos.authGSSClientWrap(
-                self.context, outgoing.decode('utf8'), None, protect
-            )
-            return base64.b64decode(kerberos.authGSSClientResponse(self.context))
+            encrypt = self.qop == QOP.AUTH_CONF
+            wrap_res = self.client.wrap(outgoing, encrypt=encrypt)
+            return wrap_res.data
         else:
             return outgoing
 
     def unwrap(self, incoming):
         if self.qop != QOP.AUTH:
-            incoming = base64.b64encode(incoming).decode('ascii')
-            kerberos.authGSSClientUnwrap(self.context, incoming)
-            conf = kerberos.authGSSClientResponseConf(self.context)
-            if 0 == conf and self.qop == QOP.AUTH_CONF:
+            unwrap_res = self.client.unwrap(incoming)
+            if self.qop == QOP.AUTH_CONF and not unwrap_res.encrypted:
                 raise Exception(
                     "Error: confidentiality requested, but not honored by the server."
                 )
-            return base64.b64decode(kerberos.authGSSClientResponse(self.context))
+            return unwrap_res.data
         else:
             return incoming
 
     def dispose(self):
-        kerberos.authGSSClientClean(self.context)
+        if hasattr(self.client, 'reset'):
+            self.client.reset()
 
 
 #: Global registry mapping mechanism names to implementation classes.
@@ -585,5 +553,5 @@ mechanisms = {
     )
 }
 
-if have_kerberos:
+if have_gssapi:
     mechanisms[GSSAPIMechanism.name] = GSSAPIMechanism
