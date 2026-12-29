@@ -25,8 +25,9 @@ jobs:
       - name: Check lint
         run: uv run --only-group lint ruff check .
 
-  test:
-    name: Test (Python ${{ matrix.python-version }} on ${{ matrix.os }})
+  test_unit:
+    name: Unit Tests (Python ${{ matrix.python-version }} on ${{ matrix.os }})
+    needs: [lint]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,8 +60,177 @@ jobs:
       - name: Install Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
 
-      - name: Run test suite
-        run: uv run --python ${{ matrix.python-version }} pytest --cov=puresasl
+      - name: Run unit tests
+        run: uv run --python ${{ matrix.python-version }} pytest tests/unit --cov=puresasl
+
+  test_integ:
+    name: Integration - Plain Axis (Python ${{ matrix.python-version }})
+    needs: [lint]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+          - "3.10"
+          - "3.11"
+          - "3.12"
+          - "3.13"
+          - "3.14"
+          - "3.15"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify docker compose
+        run: docker compose version
+
+      - name: Restore docker build-base image cache
+        id: docker-base-cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/docker-cache-base
+          key: docker-alpine-3.20
+
+      - name: Load cached docker images
+        run: |
+          for f in /tmp/docker-cache-base/*.tar; do
+            [ -e "$f" ] && docker load -i "$f"
+          done
+          docker pull alpine:3.20
+
+      - name: Install system Kerberos dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libkrb5-dev
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Run integration tests (plain axis)
+        run: uv run --python ${{ matrix.python-version }} pytest tests/ --cov=puresasl
+        env:
+          PURESASL_TESTING_AUTH: plain
+          PURESASL_TESTING_FEATURES: standard
+
+      - name: Save docker build-base image cache
+        if: always()
+        run: |
+          mkdir -p /tmp/docker-cache-base
+          if docker image inspect alpine:3.20 >/dev/null 2>&1; then
+            docker save alpine:3.20 -o /tmp/docker-cache-base/alpine.tar
+          fi
+
+      - name: Archive docker build-base image cache
+        if: always() && steps.docker-base-cache-restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/docker-cache-base
+          key: ${{ steps.docker-base-cache-restore.outputs.cache-primary-key }}
+
+  test_axes:
+    name: Integration - Axis ${{ matrix.axis }} (Python ${{ matrix.python-version }})
+    needs: [lint]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - axis: tls
+            python-version: "3.15"
+            sasl-auth: tls
+            sasl-features: standard
+          - axis: gssapi
+            python-version: "3.15"
+            sasl-auth: gssapi
+            sasl-features: standard
+          - axis: capture-plain
+            python-version: "3.15"
+            sasl-auth: plain
+            sasl-features: capture
+          - axis: capture-tls
+            python-version: "3.15"
+            sasl-auth: tls
+            sasl-features: capture
+          - axis: capture-gssapi
+            python-version: "3.15"
+            sasl-auth: gssapi
+            sasl-features: capture
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify docker compose
+        run: docker compose version
+
+      - name: Restore docker build-base image cache
+        id: docker-base-cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/docker-cache-base
+          key: docker-alpine-3.20
+
+      - name: Load cached docker images
+        run: |
+          for f in /tmp/docker-cache-base/*.tar; do
+            [ -e "$f" ] && docker load -i "$f"
+          done
+          docker pull alpine:3.20
+
+      - name: Install system Kerberos client & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y krb5-user libkrb5-dev
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Run integration tests (${{ matrix.axis }} axis)
+        run: uv run --python ${{ matrix.python-version }} pytest tests/integ -v
+        env:
+          PURESASL_TESTING_AUTH: ${{ matrix.sasl-auth }}
+          PURESASL_TESTING_FEATURES: ${{ matrix.sasl-features }}
+
+  test_windows_integ:
+    name: Windows WSL2 Integration (Python 3.12)
+    needs: [lint]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify docker compose
+        shell: pwsh
+        run: docker compose version
+
+      - name: Set up Linux docker daemon in WSL2
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File .github/scripts/start-wsl-dockerd.ps1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Run integration tests (plain axis)
+        shell: bash
+        run: |
+          pwsh -NoProfile -NonInteractive -File .github/scripts/start-wsl-dockerd.ps1
+          export DOCKER_HOST="$(cat "$GITHUB_WORKSPACE/.start-wsl-dockerd.host" 2>/dev/null || echo tcp://localhost:2375)"
+          uv run --python 3.12 pytest tests/integ -q
+        env:
+          PURESASL_TESTING_AUTH: plain
+          PURESASL_TESTING_FEATURES: standard
 
   build:
     name: Build distributions
