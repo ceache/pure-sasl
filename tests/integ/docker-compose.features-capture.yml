@@ -1,0 +1,22 @@
+# Feature overlay: capture
+#
+# Layers the tshark packet-capture sidecar (gsasl-capture) into the gsasl
+# network namespace (`network_mode: service:gsasl`), capturing full-length
+# frames (-s 0) on TCP ports 2443 (clear) and 2444 (TLS) into
+# ${PURESASL_TESTING_WORK_DIR}/captures/.
+
+services:
+  gsasl-capture:
+    build: ./dockerfiles/capture
+    network_mode: service:gsasl
+    depends_on:
+      gsasl:
+        condition: service_started
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    command: >
+      gsasl -i eth0 -p -s 0
+      -f "tcp port 2443 or tcp port 2444"
+    volumes:
+      - ${PURESASL_TESTING_WORK_DIR}/captures:/captures

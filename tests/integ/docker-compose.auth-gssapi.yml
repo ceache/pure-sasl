@@ -1,0 +1,59 @@
+# Authentication overlay: gssapi
+#
+# Adds the MIT Kerberos KDC sidecar (EXAMPLE.ORG) and the certgen sidecar,
+# publishes the TLS port (2444) on the gsasl netns holder, and mounts the
+# exported krb5.conf, server.keytab, and TLS certificates into gsasl-service.
+
+services:
+  kdc:
+    build: ./dockerfiles/kdc
+    environment:
+      SPNS: "sasluser gsasl/gsasl"
+      REALM: "EXAMPLE.ORG"
+      KDC_PORT: "1088"
+      KDC_SERVICE: "kdc"
+    volumes:
+      - ${PURESASL_TESTING_WORK_DIR}:/kdc-data
+    ports:
+      - "0:1088"
+      - "0:1088/udp"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "dir=$$(mktemp -d /tmp/hc.XXXXXX) && trap 'rm -rf \"$$dir\"' EXIT && export KRB5_CONFIG=/kdc-data/krb5.conf KRB5CCNAME=\"FILE:$$dir/cc\" && kinit -kt /kdc-data/keytabs/client.keytab \"sasluser@$${REALM}\" && kvno -q -k /kdc-data/keytabs/server.keytab \"gsasl/127.0.0.1@$${REALM}\"",
+        ]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  certgen:
+    build: ./dockerfiles/certgen
+    init: true
+    environment:
+      CERTS_DIR: /certs
+    volumes:
+      - ${PURESASL_TESTING_WORK_DIR}/certs:/certs
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /certs/.ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  gsasl:
+    ports:
+      - 2444
+
+  gsasl-service:
+    depends_on:
+      kdc:
+        condition: service_healthy
+      certgen:
+        condition: service_healthy
+    environment:
+      KRB5_CONFIG: "/conf/krb5.conf"
+      KRB5_KTNAME: "/conf/server.keytab"
+    volumes:
+      - ${PURESASL_TESTING_WORK_DIR}/certs:/certs:ro
+      - ${PURESASL_TESTING_WORK_DIR}/krb5.conf:/conf/krb5.conf:ro
+      - ${PURESASL_TESTING_WORK_DIR}/keytabs/server.keytab:/conf/server.keytab:ro

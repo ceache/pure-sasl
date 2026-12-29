@@ -1,0 +1,46 @@
+# Base docker-compose file for the pure-sasl integration-test GNU SASL server.
+#
+# Uses the network-namespace holder pattern (matching python-zk/kazoo):
+#   * gsasl (holder)          -> owns the network namespace and publishes client
+#     ports (2443 in base, 2444 in tls/gssapi overlays).
+#   * gsasl-service (process) -> runs the libgsasl server inside service:gsasl's
+#     network namespace so stopping/restarting gsasl-service never tears down
+#     the namespace or interrupts gsasl-capture's tshark tap.
+
+x-gsasl-healthcheck: &gsasl_healthcheck
+  test:
+    [
+      "CMD",
+      "python3",
+      "-c",
+      "import socket; s = socket.create_connection(('127.0.0.1', 2443), 2); s.sendall(b'PING\\n'); assert b'PONG' in s.recv(16)",
+    ]
+  interval: 2s
+  timeout: 2s
+  retries: 30
+  start_period: 5s
+
+services:
+  gsasl:
+    build: ./dockerfiles/gsasl
+    restart: always
+    hostname: gsasl
+    entrypoint: ["sleep", "infinity"]
+    ports:
+      - 2443
+
+  gsasl-service:
+    build: ./dockerfiles/gsasl
+    restart: always
+    network_mode: service:gsasl
+    depends_on:
+      gsasl:
+        condition: service_started
+    healthcheck: *gsasl_healthcheck
+    environment:
+      GSASL_PORT: "2443"
+      GSASL_TLS_PORT: "2444"
+      GSASL_CERTS_DIR: "/certs"
+      GSASL_TLS_KEYLOG: "${PURESASL_TESTING_CAPTURE_KEYLOG:-}"
+    volumes:
+      - ${PURESASL_TESTING_WORK_DIR}/logs/gsasl:/logs

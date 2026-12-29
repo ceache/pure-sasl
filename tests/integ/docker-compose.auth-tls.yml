@@ -1,0 +1,30 @@
+# Authentication overlay: tls
+#
+# Adds the certgen sidecar to provision a throwaway CA + server/client
+# certificates into ${PURESASL_TESTING_WORK_DIR}/certs, publishes the TLS port
+# (2444) on the gsasl netns holder, and mounts the certs into gsasl-service.
+
+services:
+  certgen:
+    build: ./dockerfiles/certgen
+    init: true
+    environment:
+      CERTS_DIR: /certs
+    volumes:
+      - ${PURESASL_TESTING_WORK_DIR}/certs:/certs
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /certs/.ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  gsasl:
+    ports:
+      - 2444
+
+  gsasl-service:
+    depends_on:
+      certgen:
+        condition: service_healthy
+    volumes:
+      - ${PURESASL_TESTING_WORK_DIR}/certs:/certs:ro
