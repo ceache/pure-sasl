@@ -16,7 +16,10 @@ cd "${CERTS_DIR}"
 # ---- Certificate authority ---------------------------------------------
 openssl req -x509 -newkey rsa:2048 -days "${DAYS}" -nodes \
     -keyout ca.key -out cacert.pem \
-    -subj "${SUBJECT_CA}" 2>/dev/null
+    -subj "${SUBJECT_CA}" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -addext "subjectKeyIdentifier=hash" 2>/dev/null
 
 # ---- Server certificate (signed by the CA) ------------------------------
 openssl req -newkey rsa:2048 -days "${DAYS}" -nodes \
@@ -25,6 +28,11 @@ openssl req -newkey rsa:2048 -days "${DAYS}" -nodes \
 openssl x509 -req -in server/server.csr -CA cacert.pem -CAkey ca.key \
     -CAcreateserial -out server/server.pem -days "${DAYS}" \
     -extfile /dev/stdin <<'EOF'
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer
 subjectAltName=DNS:gsasl,DNS:localhost,IP:127.0.0.1
 EOF
 
@@ -33,7 +41,14 @@ openssl req -newkey rsa:2048 -days "${DAYS}" -nodes \
     -keyout client/client.key -out client/client.csr \
     -subj "${SUBJECT_CLIENT}" 2>/dev/null
 openssl x509 -req -in client/client.csr -CA cacert.pem -CAkey ca.key \
-    -CAcreateserial -out client/client.crt -days "${DAYS}"
+    -CAcreateserial -out client/client.crt -days "${DAYS}" \
+    -extfile /dev/stdin <<'EOF'
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=clientAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer
+EOF
 
 {
     cat client/client.key
