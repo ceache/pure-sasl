@@ -1,0 +1,16 @@
+# GitHub Actions executes run: scripts from the checked-out file, and the
+# Windows git default (core.autocrlf=true) rewrites LF to CRLF on checkout,
+# leaking stray \r characters into bash scripts. Force LF for YAML and scripts
+# so every checkout is byte-identical on all platforms.
+.github/workflows/*.yml  text eol=lf
+.github/workflows/*.yaml text eol=lf
+.github/scripts/*.ps1    text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+
+# Integration-test harness resources under tests/integ/ are consumed by Linux
+# containers (Dockerfiles, entrypoints, server daemon); keep them LF so builds
+# and mounts behave identically on every checkout platform.
+tests/integ/dockerfiles/**/*.sh        text eol=lf
+tests/integ/dockerfiles/**/*.py        text eol=lf
+tests/integ/dockerfiles/**/Dockerfile  text eol=lf
